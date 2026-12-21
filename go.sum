@@ -34,8 +34,8 @@ github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUm
 github.com/urfave/cli v1.22.2/go.mod h1:Gos4lmkARVdJ6EkW0WaNv/tZAAMe9V7XWyB60NtXRu0=
 go.yaml.in/yaml/v3 v3.0.5 h1:N6y/pJk8buWs9NY5ERU2HSMfm+IuD/OtfdAnq6kESPw=
 go.yaml.in/yaml/v3 v3.0.5/go.mod h1:HVTZu1O7/Vkt2N+BFy8Zza+lnLsABggaTM2ZpNIGuKg=
-golang.betakappaphi.com/ble v0.1.1-0.20261221212119-697c4cdb6606 h1:xCYgjZ/v+h31OWfMyN1irRGPVJYfueFQ5Z07Kr4NPeo=
-golang.betakappaphi.com/ble v0.1.1-0.20261221212119-697c4cdb6606/go.mod h1:fqhIiDHwcq/uljzmP1lZrM7heDiUhEHIr88cklMHRJg=
+golang.betakappaphi.com/ble v0.1.1-0.20261221213138-c9a49bd5a9a0 h1:K6hcbJ0OMyWTsWvjaOdTxXyxYBA5UK2FsbU5IuDw+Yk=
+golang.betakappaphi.com/ble v0.1.1-0.20261221213138-c9a49bd5a9a0/go.mod h1:fqhIiDHwcq/uljzmP1lZrM7heDiUhEHIr88cklMHRJg=
 golang.org/x/exp v0.0.0-20231226003508-02704c960a9b h1:kLiC65FbiHWFAOu+lxwNPujcsl8VYyTYYEZnsOO1WK4=
 golang.org/x/exp v0.0.0-20231226003508-02704c960a9b/go.mod h1:iRJReGqOEeBhDZGkGbynYwcHlctCvnjTYIamk7uXpHI=
 golang.org/x/net v0.55.0 h1:bcvxaJn3e1U6InsFWt1JUq1aSjnRxLzT2rtD2KfkDF8=
