@@ -409,7 +409,7 @@ func (c *ACDevice) sendFanDiscoveryMessage(id string) {
 
 	topicPrefix := c.gw.config.MQTT.TopicPrefix + "/" + id
 
-	c.gw.publish("homeassistant/fan/"+id+"/config", map[string]interface{}{
+	c.gw.publishWithRetention("homeassistant/fan/"+id+"/config", true, map[string]interface{}{
 		"dev": map[string]string{
 			"name":        c.properties["Device Name"],
 			"identifiers": c.id,
@@ -433,7 +433,8 @@ func (c *ACDevice) clearFanConfig(id string) {
 		return
 	}
 	// clear out entity just in case there was something there before...
-	c.gw.publish("homeassistant/fan/"+id+"/config", "")
+	// NB: an empty retained message deletes the retained config from the broker
+	c.gw.publishWithRetention("homeassistant/fan/"+id+"/config", true, "")
 }
 
 func (c *ACDevice) sendHassDiscoveryMessage() {
@@ -456,7 +457,7 @@ func (c *ACDevice) sendHassDiscoveryMessage() {
 
 	// TODO: figure out which devices have which sensors, and whether the sensors are working properly...
 	// TODO: detect sensor loss and mark unavailable or remove entity entirely
-	c.gw.publish("homeassistant/sensor/"+c.id+"-tmp"+"/config", map[string]interface{}{
+	c.gw.publishWithRetention("homeassistant/sensor/"+c.id+"-tmp"+"/config", true, map[string]interface{}{
 		"uniq_id":                     "tmp-" + c.id,
 		"avty_mode":                   "all",
 		"avty":                        avail,
@@ -468,7 +469,7 @@ func (c *ACDevice) sendHassDiscoveryMessage() {
 		"stat_t":                      topicPrefix + "/tmp",
 	})
 
-	c.gw.publish("homeassistant/sensor/"+c.id+"-hum"+"/config", map[string]interface{}{
+	c.gw.publishWithRetention("homeassistant/sensor/"+c.id+"-hum"+"/config", true, map[string]interface{}{
 		"uniq_id":                     "hum-" + c.id,
 		"avty_mode":                   "all",
 		"avty":                        avail,
@@ -480,7 +481,7 @@ func (c *ACDevice) sendHassDiscoveryMessage() {
 		"stat_t":                      topicPrefix + "/hum",
 	})
 
-	c.gw.publish("homeassistant/sensor/"+c.id+"-vpd"+"/config", map[string]interface{}{
+	c.gw.publishWithRetention("homeassistant/sensor/"+c.id+"-vpd"+"/config", true, map[string]interface{}{
 		"uniq_id":             "vpd-" + c.id,
 		"avty_mode":           "all",
 		"avty":                avail,

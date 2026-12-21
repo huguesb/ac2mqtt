@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -23,12 +24,19 @@ type mqttPub struct {
 }
 
 type mqttState struct {
-	c    mqtt.Client
-	done atomic.Bool
-	err  chan error
-	snd  chan mqttPub
-	rcv  chan mqtt.Message
+	c   mqtt.Client
+	snd chan mqttPub
+	rcv chan mqtt.Message
 }
+
+const (
+	mqttSubscribeTimeout = 10 * time.Second
+	mqttMaxRetryDelay    = 10 * time.Second
+)
+
+// hassOnlineDelay is how long to wait after HomeAssistant comes online before
+// re-sending everything, to give it time to subscribe to the relevant topics
+var hassOnlineDelay = 2 * time.Second
 
 type Gateway struct {
 	config config.Config
@@ -39,7 +47,12 @@ type Gateway struct {
 
 	mqtt atomic.Pointer[mqttState]
 
-	devices map[string]*ACDevice
+	devicesMu sync.Mutex // protects devices
+	devices   map[string]*ACDevice
+
+	// held while publishing the device list, so that the last (retained) list
+	// always reflects the latest state
+	deviceListMu sync.Mutex
 }
 
 var GenericAccessUUID = ble.MustParse("1800")
@@ -147,52 +160,69 @@ func (g *Gateway) bleRetryLoop(ctx context.Context) {
 		}
 		log.WithError(err).Error("BLE scan failed. Retrying...")
 		// reset device list if needed
-		if len(g.devices) > 0 {
-			g.devices = make(map[string]*ACDevice)
+		g.devicesMu.Lock()
+		reset := len(g.devices) > 0
+		g.devices = make(map[string]*ACDevice)
+		g.devicesMu.Unlock()
+		if reset {
 			g.publishDeviceList()
 		}
 		device.Stop()
 	}
 }
 
+// mqttRetryLoop retries until the first successful connection. From then on, the
+// mqtt client reconnects by itself, and onMqttConnect runs on every connection.
 func (g *Gateway) mqttRetryLoop(ctx context.Context) {
+	delay := 100 * time.Millisecond
 	for {
-		s := g.mqttConnect()
+		err := g.mqttConnect()
+		if err == nil {
+			return
+		}
+		log.WithError(err).Error(fmt.Sprintf("mqtt connection failed. Retrying in %v", delay))
 		select {
-		case err := <-s.err:
-			log.WithError(err).Error("mqtt error")
-			s.done.Store(true)
+		case <-time.After(delay):
 		case <-ctx.Done():
 			return
+		}
+		delay *= 2
+		if delay > mqttMaxRetryDelay {
+			delay = mqttMaxRetryDelay
 		}
 	}
 }
 
-func (g *Gateway) mqttConnect() *mqttState {
-	s := new(mqttState)
-	s.err = make(chan error, 1)
-	s.snd = make(chan mqttPub, 100)
-	s.rcv = make(chan mqtt.Message, 100)
+func (g *Gateway) mqttConnect() error {
+	s := &mqttState{
+		snd: make(chan mqttPub, 100),
+		rcv: make(chan mqtt.Message, 100),
+	}
 
-	client := mqtt.NewClient(mqttOptions(g.config.MQTT))
-	if token := client.Connect(); token.Wait() && token.Error() != nil {
-		s.err <- token.Error()
-		return s
+	opts := mqttOptions(g.config.MQTT)
+	opts.SetOnConnectHandler(func(mqtt.Client) { g.onMqttConnect(s) })
+	opts.SetConnectionLostHandler(func(_ mqtt.Client, err error) {
+		log.WithError(err).Warn("mqtt connection lost, reconnecting")
+	})
+	s.c = mqtt.NewClient(opts)
+	if token := s.c.Connect(); token.Wait() && token.Error() != nil {
+		return token.Error()
 	}
-	if token := client.Publish(g.config.MQTT.TopicPrefix+"/status", 0, true, "online"); token.Wait() && token.Error() != nil {
-		s.err <- token.Error()
-		return s
-	}
-	s.c = client
+
+	go g.mqttPublisher(s)
+	go g.mqttReceiver(s)
+	return nil
+}
+
+// onMqttConnect runs in its own goroutine after every successful connection,
+// including automatic reconnections. The broker may have restarted and lost
+// everything we told it, so subscribe and publish everything again.
+func (g *Gateway) onMqttConnect(s *mqttState) {
+	log.Info("mqtt connected")
 	g.mqtt.Store(s)
 
 	// wildcard subscribe to command topics
-	token := client.Subscribe(g.config.MQTT.TopicPrefix+"/+/set/+", 0, g.onCommandMessage)
-	if token.Wait() && token.Error() != nil {
-		log.WithError(token.Error()).Warn("Failed to subscribe to wildcard command topic")
-		s.err <- token.Error()
-		return s
-	}
+	mqttSubscribe(s.c, g.config.MQTT.TopicPrefix+"/+/set/+", g.onCommandMessage)
 
 	if g.withHass() {
 		// subscribe to homeassistant status channel to automatically re-publish state
@@ -200,29 +230,39 @@ func (g *Gateway) mqttConnect() *mqttState {
 		if g.config.HomeAssistant.LWTTopic != nil {
 			ha_lwt_topic = *g.config.HomeAssistant.LWTTopic
 		}
-		token := client.Subscribe(ha_lwt_topic, 0, g.onHassStatus)
-		if token.Wait() && token.Error() != nil {
-			log.WithError(token.Error()).Warn("Failed to subscribe to ", ha_lwt_topic)
-			s.err <- token.Error()
-			return s
-		}
-
-		go g.hassDiscoveryRefresh()
+		mqttSubscribe(s.c, ha_lwt_topic, g.onHassStatus)
 	}
 
-	g.publishDeviceList()
+	g.refresh()
+}
 
-	go g.mqttPublisher(s)
-	go g.mqttReceiver(s)
+func mqttSubscribe(c mqtt.Client, topic string, handler mqtt.MessageHandler) {
+	token := c.Subscribe(topic, 0, handler)
+	// NB: the token never completes if the connection drops before the broker
+	// replies. That's fine: we'll subscribe again on the next connection.
+	if !token.WaitTimeout(mqttSubscribeTimeout) {
+		log.Warn("Timed out subscribing to ", topic)
+	} else if token.Error() != nil {
+		log.WithError(token.Error()).Warn("Failed to subscribe to ", topic)
+	}
+}
 
-	return s
+// deviceList returns a snapshot of the connected devices
+func (g *Gateway) deviceList() []*ACDevice {
+	g.devicesMu.Lock()
+	defer g.devicesMu.Unlock()
+	devices := make([]*ACDevice, 0, len(g.devices))
+	for _, c := range g.devices {
+		devices = append(devices, c)
+	}
+	return devices
 }
 
 func (g *Gateway) periodicStateDumper(ctx context.Context) {
 	for {
 		select {
 		case <-g.ticker.C:
-			for _, c := range g.devices {
+			for _, c := range g.deviceList() {
 				c.sendStateDump()
 			}
 		case <-ctx.Done():
@@ -235,16 +275,11 @@ func (g *Gateway) mqttPublisher(s *mqttState) {
 	// serialize emission of mqtt messages via a single goroutine
 	for {
 		p := <-s.snd
-		// this connection is done, all buffered messages will be abandonned
-		if s.done.Load() {
-			break
-		}
-
 		log.Debug("mqtt pub: ", p.topic, " ", string(p.payload))
 		token := s.c.Publish(p.topic, 0, p.retain, p.payload)
 		if token.Wait() && token.Error() != nil {
-			s.err <- token.Error()
-			break
+			// the client reconnects by itself, and onMqttConnect re-sends everything
+			log.WithError(token.Error()).Warn("Failed to publish to ", p.topic)
 		}
 	}
 }
@@ -253,25 +288,22 @@ func (g *Gateway) mqttReceiver(s *mqttState) {
 	// serialize handling of incoming mqtt messages in a single goroutine
 	for {
 		msg := <-s.rcv
-		// this connection is done, all buffered messages will be abandonned
-		// TODO: best-effort handling of commands? or at least log dropped commands?
-		if s.done.Load() {
-			break
-		}
 		t := msg.Topic()
 		log.Debug("mqtt cmd: ", t, msg.Payload())
 		if !strings.HasPrefix(t, g.config.MQTT.TopicPrefix) {
 			log.Warn("Unexpected message: topic=", t, " payload=", msg.Payload())
-			return
+			continue
 		}
 		path := strings.SplitN(t[len(g.config.MQTT.TopicPrefix)+1:], "/", 2)
 		id_and_maybe_port, cmd := path[0], path[1]
 		id_parts := strings.SplitN(id_and_maybe_port, "-", 2)
 		id := id_parts[0]
+		g.devicesMu.Lock()
 		c, present := g.devices[id]
+		g.devicesMu.Unlock()
 		if !present {
 			log.Debug("Discard message for unknown device: ", id)
-			return
+			continue
 		}
 
 		c.onCommandMessage(id_and_maybe_port, cmd, msg.Payload())
@@ -314,17 +346,21 @@ func (g *Gateway) onHassStatus(client mqtt.Client, msg mqtt.Message) {
 	log.Info("hass status: ", msg.Payload())
 
 	if string(msg.Payload()) == "online" {
-		// home assistant instance came online: send a state dump
-		go g.hassDiscoveryRefresh()
+		// home assistant instance came online: re-send everything
+		time.AfterFunc(hassOnlineDelay, g.refresh)
 	}
 }
 
-func (g *Gateway) hassDiscoveryRefresh() {
-	for _, c := range g.devices {
+// refresh publishes everything subscribers need to know about: discovery
+// messages, device state, and availability
+func (g *Gateway) refresh() {
+	for _, c := range g.deviceList() {
 		c.sendHassDiscoveryMessage()
 	}
 	// HomeAssistant sometimes doesn't respect the retained value on restart ?!?
+	// NB: entities are only available if both of these say so
 	g.publishWithRetention(g.config.MQTT.TopicPrefix+"/status", true, "online")
+	g.publishDeviceList()
 }
 
 func (g *Gateway) onCommandMessage(client mqtt.Client, msg mqtt.Message) {
@@ -379,7 +415,9 @@ func (g *Gateway) onNewDevice(addr ble.Addr, scanData []byte) {
 	if c == nil {
 		return
 	}
+	g.devicesMu.Lock()
 	g.devices[c.id] = c
+	g.devicesMu.Unlock()
 
 	c.sendHassDiscoveryMessage()
 
@@ -388,15 +426,22 @@ func (g *Gateway) onNewDevice(addr ble.Addr, scanData []byte) {
 	// NB: block this goroutine until the BLE client disconnects
 	<-c.c.Disconnected()
 	log.Info("disconnected ", c.id, " ", mac)
-	delete(g.devices, c.id)
+	g.devicesMu.Lock()
+	// don't remove a newer connection to the same device
+	if g.devices[c.id] == c {
+		delete(g.devices, c.id)
+	}
+	g.devicesMu.Unlock()
 
 	g.publishDeviceList()
 }
 
 func (g *Gateway) publishDeviceList() {
+	g.deviceListMu.Lock()
+	defer g.deviceListMu.Unlock()
 	devices := make(map[string]interface{})
-	for id, _ := range g.devices {
-		devices[id] = map[string]interface{}{}
+	for _, c := range g.deviceList() {
+		devices[c.id] = map[string]interface{}{}
 	}
 	g.publishWithRetention(g.config.MQTT.TopicPrefix+"/devices", true, devices)
 }
