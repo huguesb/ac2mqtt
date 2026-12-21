@@ -238,8 +238,8 @@ func (g *Gateway) onMqttConnect(s *mqttState) {
 
 func mqttSubscribe(c mqtt.Client, topic string, handler mqtt.MessageHandler) {
 	token := c.Subscribe(topic, 0, handler)
-	// NB: the token never completes if the connection drops before the broker
-	// replies. That's fine: we'll subscribe again on the next connection.
+	// NB: if this fails because the connection dropped, we'll subscribe again on
+	// the next connection.
 	if !token.WaitTimeout(mqttSubscribeTimeout) {
 		log.Warn("Timed out subscribing to ", topic)
 	} else if token.Error() != nil {

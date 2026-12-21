@@ -18,7 +18,7 @@ Inspired by zigbee2mqtt, ruuvi-go-gateway and ruuvi-bridge, ac2mqtt is intended 
 
 ### Build Requirements
 
-- [Go](https://golang.org) 1.18+
+- [Go](https://golang.org) 1.25+
 
 ### Configuration
 
