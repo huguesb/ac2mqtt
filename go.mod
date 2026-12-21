@@ -4,8 +4,8 @@ go 1.25.0
 
 require (
 	github.com/eclipse/paho.mqtt.golang v1.5.2
-	github.com/huguesb/ble v0.0.0-20231230122030-01b65e5b0b61
 	github.com/sirupsen/logrus v1.10.2
+	golang.betakappaphi.com/ble v0.1.1-0.20261221212119-697c4cdb6606
 	golang.org/x/exp v0.0.0-20231226003508-02704c960a9b
 	gopkg.in/yaml.v3 v3.0.1
 )

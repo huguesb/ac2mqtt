@@ -7,8 +7,8 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/huguesb/ble"
 	log "github.com/sirupsen/logrus"
+	"golang.betakappaphi.com/ble"
 )
 
 type PortType int

@@ -11,10 +11,10 @@ import (
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 	"github.com/huguesb/ac2mqtt/config"
-	"github.com/huguesb/ble"
-	"github.com/huguesb/ble/linux"
-	"github.com/huguesb/ble/linux/hci/cmd"
 	log "github.com/sirupsen/logrus"
+	"golang.betakappaphi.com/ble"
+	"golang.betakappaphi.com/ble/linux"
+	"golang.betakappaphi.com/ble/linux/hci/cmd"
 )
 
 type mqttPub struct {

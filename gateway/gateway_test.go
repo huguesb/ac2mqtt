@@ -8,7 +8,7 @@ import (
 
 	"github.com/eclipse/paho.mqtt.golang/packets"
 	"github.com/huguesb/ac2mqtt/config"
-	"github.com/huguesb/ble"
+	"golang.betakappaphi.com/ble"
 )
 
 // fakeBroker accepts one connection at a time, keeps no session, and reports
